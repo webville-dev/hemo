@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.blood/
+web/src/hemo.wasm
+trailer/build/
+
+# Written while making the sprites
+__pycache__/
+art/raw/**/inspect_*.png

@@ -1,0 +1,713 @@
+/// The rules of the game. Distances are pixels, y grows downwards, and speeds are per second.
+namespace hemo
+
+pub const TILE: f32 = hemo.level.TILE
+pub const STEP: f32 = 0.008333333
+pub const VIEW_W: f32 = 640.0
+pub const VIEW_H: f32 = 360.0
+
+pub const LEFT: u32 = 1
+pub const RIGHT: u32 = 2
+pub const JUMP: u32 = 4
+pub const DOWN: u32 = 8
+
+pub const SMALL: f32 = 14.0
+pub const LARGE: f32 = 22.0
+/// How tall a squeezed drop is, as a share of its round height. Small then fits under a low ceiling and BIG does not.
+priv const FLAT: f32 = 0.43
+
+/// The stage whose beat quickens.
+priv const HEART: u32 = 3
+
+pub const START_LIVES: u64 = 3
+pub const MAX_LIVES: u64 = 5
+
+priv const RUN: f32 = 205.0
+priv const GROUND_PUSH: f32 = 1150.0
+priv const AIR_PUSH: f32 = 820.0
+priv const FRICTION: f32 = 1300.0
+priv const RISE: f32 = 1500.0
+priv const FALL: f32 = 2000.0
+priv const MAX_FALL: f32 = 640.0
+priv const JUMP_SMALL: f32 = 575.0
+priv const JUMP_LARGE: f32 = 630.0
+/// Letting go of jump early keeps this much of the rise.
+priv const CUT: f32 = 0.45
+/// Jump still works this long after leaving a ledge, or when pressed this long before landing.
+priv const COYOTE: f32 = 0.09
+priv const EARLY: f32 = 0.12
+/// A hard landing gives a little of the fall back, like a ball.
+priv const REBOUND: f32 = 0.24
+priv const REBOUND_FROM: f32 = 430.0
+priv const SPRING_UP: f32 = 870.0
+priv const BUMPER_ACROSS: f32 = 330.0
+priv const BUMPER_UP: f32 = 610.0
+priv const BUMPER_HOLD: f32 = 0.32
+priv const STOMP_UP: f32 = 380.0
+priv const STOMP_UP_HELD: f32 = 600.0
+priv const FLAT_RUN: f32 = 150.0
+priv const PUMP_UP: f32 = 900.0
+priv const LIFT_UP: f32 = 430.0
+priv const LIFT_PUSH: f32 = 3600.0
+priv const WIND: f32 = 150.0
+/// The breath holds a falling drop up to this speed.
+priv const WIND_FALL: f32 = 45.0
+priv const RUSH: f32 = 170.0
+priv const RIDE_HOP: f32 = 420.0
+priv const RIDE_LEAP: f32 = 830.0
+priv const STAR_TIME: f32 = 10.0
+priv const DIZZY_TIME: f32 = 3.0
+priv const SHOT_SPEED: f32 = 430.0
+priv const SHOT_WAIT: f32 = 0.28
+/// How much faster the heart beats after its first checkpoint.
+priv const QUICK: f32 = 1.3
+priv const HURT_TIME: f32 = 1.6
+priv const DEAD_TIME: f32 = 1.3
+
+/// Things that happened during a step, for sounds and screen effects. The page reads them in this order.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Jumped, Landed, Coin, Hoop, Grew, Hurt, Died, Sprung,
+    Bumped, Squashed, Rescued, Checkpoint, Opened, Locked, Won, Over,
+    Squirted, Cracked, Linked, Oxygen, Starred, Armed, Dizzy, Jammed,
+    BossWoke, BossHit, BossBeaten, Mounted, PulseOn, PulseOff,
+}
+pub fn Event.bit(e: hemo.Event) -> u32 {
+    let n: u32 = match e {
+        .Jumped => 0, .Landed => 1, .Coin => 2, .Hoop => 3, .Grew => 4, .Hurt => 5,
+        .Died => 6, .Sprung => 7, .Bumped => 8, .Squashed => 9, .Rescued => 10, .Checkpoint => 11,
+        .Opened => 12, .Locked => 13, .Won => 14, .Over => 15, .Squirted => 16, .Cracked => 17,
+        .Linked => 18, .Oxygen => 19, .Starred => 20, .Armed => 21, .Dizzy => 22, .Jammed => 23,
+        .BossWoke => 24, .BossHit => 25, .BossBeaten => 26, .Mounted => 27, .PulseOn => 28, .PulseOff => 29,
+    }
+    1u32 << n
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Playing, Dead, Won, Over }
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Coin, Hoop, Bag, Spring, Bumper, Needle, Checkpoint, Exit,
+    Germ, Sickle, Moss, Waterfall, Hanging, Web, Pump, Sac,
+    Cell, Neutrophil, Star, Bcell, Oxygen, Platelet, Strep, Staph,
+    Coccus, Virus, Malaria, Leech, Clot, StemCell, Nursery, Sign,
+}
+
+/// Anything placed on the map. `x` is its middle and `y` the ground it stands on.
+@derive(Copy)
+pub struct Thing {
+    kind: hemo.Kind
+    x: f32
+    y: f32
+    /// Where the map put it.
+    home_x: f32
+    home_y: f32
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    /// Balls left in a strep chain, or 1 for a clot that is on the move.
+    left: u32 = 0
+    /// Collected, squashed, freed, reached or open.
+    used: bool = false
+    /// Seconds since `used` changed or the thing last moved.
+    since: f32 = 9.0
+}
+
+@derive(Copy)
+pub struct Shot { x: f32, y: f32, vx: f32, life: f32 }
+
+@derive(Copy, Eq, Show)
+pub enum Speck { Blood, Stain, Spark, Bubble }
+
+@derive(Copy)
+pub struct Bit { kind: hemo.Speck, x: f32, y: f32, vx: f32, vy: f32, size: f32, life: f32 }
+priv const MAX_BITS: u64 = 220
+
+@derive(Copy)
+pub struct Drop {
+    x: f32
+    y: f32
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    big: bool = false
+    /// Squeezed flat to slip under things.
+    flat: bool = false
+    /// Sitting on a neutrophil, which bounces and takes one hit.
+    riding: bool = false
+    /// Carrying antibodies to squirt.
+    armed: bool = false
+    grounded: bool = false
+    left: bool = false
+    coyote: f32 = 0.0
+    early: f32 = 0.0
+    /// Counts down while nothing can hurt the drop.
+    safe: f32 = 0.0
+    /// Counts down while complement bursts every germ the drop touches.
+    star: f32 = 0.0
+    /// Counts down while left and right are swapped.
+    dizzy: f32 = 0.0
+    /// Counts down until the next antibody can go.
+    reload: f32 = 0.0
+    /// Counts down while a bumper is in charge of the drop.
+    thrown: f32 = 0.0
+    /// Rising from a jump that letting go can still cut short.
+    cuttable: bool = false
+    cheer: f32 = 0.0
+    roll: f32 = 0.0
+}
+pub fn Drop.radius(d: hemo.Drop) -> f32 { if d.big || d.riding { LARGE } else { SMALL } }
+/// Half its height, which squeezing makes smaller than its radius.
+pub fn Drop.tall(d: hemo.Drop) -> f32 { if d.flat { d.radius() * FLAT } else { d.radius() } }
+/// Half the width used against walls, slightly slimmer than it looks.
+priv fn half(d: hemo.Drop) -> f32 { d.radius() - 3.0 }
+
+pub struct Game {
+    stage: u32
+    map: hemo.level.Map
+    drop: hemo.Drop
+    ring: Vec<hemo.liquid.Point>
+    things: Vec<hemo.Thing>
+    shots: Vec<hemo.Shot>
+    bits: Vec<hemo.Bit>
+    boss: hemo.Boss
+    phase: hemo.Phase = .Playing
+    lives: u64 = START_LIVES
+    iron: u64 = 0
+    iron_total: u64 = 0
+    hoops: u64 = 0
+    hoops_total: u64 = 0
+    rescued: u64 = 0
+    rescued_total: u64 = 0
+    /// Whether Hemo carries oxygen, which turns dark blood bright.
+    bright: bool
+    start_x: f32
+    start_y: f32
+    camera_x: f32 = 0.0
+    camera_y: f32 = 0.0
+    clock: f32 = 0.0
+    /// Seconds until the body squeezes or lets go again.
+    pulse_left: f32
+    quick: bool = false
+    phase_time: f32 = 0.0
+    held: u32 = 0
+    events: u32 = 0
+    seed: u32 = 7
+}
+
+priv fn chart(stage: u32) -> hemo.level.Map {
+    match stage {
+        2 => hemo.level.read(hemo.stages.veins.MAP)
+        3 => hemo.level.read(hemo.stages.heart.MAP)
+        4 => hemo.level.read(hemo.stages.lungs.MAP)
+        5 => hemo.level.read(hemo.stages.vessels.MAP)
+        6 => hemo.level.read(hemo.stages.wound.MAP)
+        _ => hemo.level.read(hemo.stages.marrow.MAP)
+    }
+}
+
+/// How long the body rests and then squeezes, in seconds. In the lungs that is breathing out and in.
+priv fn rhythm(stage: u32) -> (f32, f32) {
+    match stage {
+        2 => (2.4, 1.1)
+        3 => (1.15, 0.65)
+        4 => (2.6, 3.0)
+        5 => (1.5, 1.1)
+        6 => (2.4, 1.8)
+        _ => (60.0, 0.5)
+    }
+}
+
+pub fn Game.new(stage: u32) -> hemo.Game {
+    let map = chart(stage)
+    let things: Vec<hemo.Thing> = []
+    let boss = Boss.none()
+    let start_x: f32 = 0.0
+    let start_y: f32 = 0.0
+    let hoops: u64 = 0
+    let iron: u64 = 0
+    let captives: u64 = 0
+    for row in 0..map.height {
+        for col in 0..map.width {
+            let x = (col.to_f32() + 0.5) * TILE
+            let y = (row.to_f32() + 1.0) * TILE
+            let letter = map.letter(col, row)
+            match letter {
+                'P' => { start_x = x; start_y = y }
+                '[' => boss.left = x - TILE * 0.5
+                ']' => boss.right = x + TILE * 0.5
+                'h' | 'q' => {
+                    boss.foe = if letter == 'h' { .Hookworm } else { .Mosquito }
+                    boss.home_x = x
+                    boss.ground = y
+                }
+                _ => ()
+            }
+            let found: Option<hemo.Kind> = match letter {
+                'o' => .Some(.Coin), 'H' => .Some(.Hoop), 'B' => .Some(.Bag), 'S' => .Some(.Spring),
+                '/' => .Some(.Bumper), 'N' => .Some(.Needle), 'C' => .Some(.Checkpoint), 'X' => .Some(.Exit),
+                'E' => .Some(.Germ), 'K' => .Some(.Sickle), 'm' => .Some(.Moss), 'W' => .Some(.Waterfall),
+                'n' => .Some(.Hanging), 'Y' => .Some(.Web), '^' => .Some(.Pump), 'O' => .Some(.Sac),
+                'c' => .Some(.Cell), 'Q' => .Some(.Neutrophil), 'G' => .Some(.Star), 'b' => .Some(.Bcell),
+                'A' => .Some(.Oxygen), 'p' => .Some(.Platelet), 'R' => .Some(.Strep), 'U' => .Some(.Staph),
+                'V' => .Some(.Virus), 'M' => .Some(.Malaria), 'L' => .Some(.Leech), 'Z' => .Some(.Clot),
+                'g' => .Some(.StemCell), 'y' => .Some(.Nursery), 'I' => .Some(.Sign),
+                _ => .None,
+            }
+            if found is .Some(kind) {
+                match kind { .Hoop => hoops += 1, .Coin => iron += 1, .Sickle => captives += 1, _ => () }
+                things.push(placed(kind, x, y))
+            }
+        }
+    }
+    let (rest, _) = rhythm(stage)
+    boss.reset()
+    let g = hemo.Game {
+        stage
+        map: move map
+        drop: hemo.Drop { x: start_x, y: start_y - SMALL }
+        ring: hemo.liquid.rest(SMALL)
+        things: move things
+        shots: []
+        bits: []
+        boss
+        hoops_total: hoops
+        iron_total: iron
+        rescued_total: captives
+        bright: stage != 2 && stage != 3 && stage != 4
+        start_x
+        start_y
+        pulse_left: rest
+    }
+    follow(mut g, 1.0)
+    g
+}
+
+priv fn placed(kind: hemo.Kind, x: f32, y: f32) -> hemo.Thing {
+    let vx: f32 = match kind { .Germ | .Strep => 0.0 - GERM_SPEED, .Cell => CELL_SPEED, _ => 0.0 }
+    hemo.Thing { kind, x, y, home_x: x, home_y: y, vx, left: if kind == .Strep { STREP_BALLS } else { 0 } }
+}
+
+priv fn note(mut g: hemo.Game, e: hemo.Event) { g.events = g.events | e.bit() }
+
+pub fn Game.happened(g: hemo.Game, e: hemo.Event) -> bool { (g.events & e.bit()) != 0 }
+
+@overflow(wrap)
+priv fn chance(mut g: hemo.Game) -> f32 {
+    g.seed = g.seed * 1664525u32 + 1013904223u32
+    (g.seed >> 16u32).to_f32() / 65536.0
+}
+
+priv fn burst(mut g: hemo.Game, kind: hemo.Speck, x: f32, y: f32, count: u64, speed: f32) {
+    for _ in 0..count {
+        if g.bits.len() >= MAX_BITS { return }
+        let a = chance(mut g) * 6.2831853
+        let s = speed * (0.35 + 0.65 * chance(mut g))
+        let up = if kind == .Blood { speed * 0.55 } else { 0.0 }
+        let size = 1.0 + chance(mut g) * 2.6
+        let life = if kind == .Blood { 2.5 } else { 0.35 + 0.35 * chance(mut g) }
+        g.bits.push(hemo.Bit { kind, x, y, vx: std.f32.cos(a) * s, vy: std.f32.sin(a) * s - up, size, life })
+    }
+}
+
+priv fn tile_of(v: f32) -> i64 { std.f32.floor(v / TILE).to_i64() }
+priv fn in_bone(m: hemo.level.Map, x: f32, y: f32) -> bool {
+    let row = tile_of(y)
+    y - row.to_f32() * TILE < m.solid(tile_of(x), row)
+}
+
+/// Whether a box around (x, y) touches anything solid.
+priv fn box_hits(m: hemo.level.Map, x: f32, y: f32, half_w: f32, half_h: f32) -> bool {
+    let top = tile_of(y - half_h)
+    let bottom = tile_of(y + half_h - 0.01)
+    let left = tile_of(x - half_w)
+    let right = tile_of(x + half_w - 0.01)
+    for row in top..bottom + 1 {
+        for col in left..right + 1 {
+            if y - half_h < row.to_f32() * TILE + m.solid(col, row) - 0.01 && m.solid(col, row) > 0.0 { return true }
+        }
+    }
+    false
+}
+
+priv fn toward(v: f32, goal: f32, by: f32) -> f32 {
+    if v < goal { std.f32.min(v + by, goal) } else { std.f32.max(v - by, goal) }
+}
+
+/// One step of the game with the buttons in `held`. `events` then says what happened.
+pub fn Game.step(mut g: hemo.Game, held: u32) {
+    let pressed = held & (g.held ^ 0xffff_ffffu32)
+    g.held = held
+    g.events = 0
+    g.clock += STEP
+    g.phase_time += STEP
+    move_bits(mut g)
+    for t in mut g.things { t.since += STEP }
+    if g.phase == .Over { return }
+    beat(mut g)
+    match g.phase {
+        .Playing => {
+            let before = g.drop
+            move_things(mut g)
+            move_boss(mut g)
+            steer(mut g, held, pressed)
+            travel(mut g)
+            fly_shots(mut g)
+            touch(mut g)
+            if g.phase == .Playing { touch_boss(mut g) }
+            settle(mut g, before)
+            if g.phase == .Playing && g.drop.y > g.map.height.to_f32() * TILE + 60.0 { die(mut g) }
+        }
+        .Dead => if g.phase_time > DEAD_TIME { revive(mut g) }
+        .Won => {
+            let before = g.drop
+            g.drop.dizzy = 0.0
+            steer(mut g, 0, 0)
+            travel(mut g)
+            settle(mut g, before)
+        }
+        .Over => ()
+    }
+    follow(mut g, 5.5 * STEP)
+}
+
+/// The body's rhythm: squeezing lifts blood, opens heart doors and fires the pumps.
+priv fn beat(mut g: hemo.Game) {
+    g.pulse_left -= STEP * if g.quick { QUICK } else { 1.0 }
+    if g.pulse_left <= 0.0 {
+        let (rest, squeeze) = rhythm(g.stage)
+        g.map.pulse = !g.map.pulse
+        g.pulse_left += if g.map.pulse { squeeze } else { rest }
+        note(mut g, if g.map.pulse { .PulseOn } else { .PulseOff })
+        if g.map.pulse && g.phase == .Playing { fire_pumps(mut g) }
+    }
+    let d = g.drop
+    let w = half(d)
+    let h = d.tall()
+    g.map.age(STEP) { col, row =>
+        let x = col.to_f32() * TILE
+        let y = row.to_f32() * TILE
+        d.x + w > x && d.x - w < x + TILE && d.y + h - 1.0 > y && d.y - h < y + TILE
+    }
+}
+
+priv fn fire_pumps(mut g: hemo.Game) {
+    for i in 0..g.things.len() {
+        let t = g.things[i]
+        if t.kind != .Pump { continue }
+        g.things[i].since = 0.0
+        let bottom = g.drop.y + g.drop.tall()
+        if std.f32.abs(g.drop.x - t.x) < 34.0 && bottom > t.y - 26.0 && bottom < t.y + 4.0 { launch(mut g, PUMP_UP, t.x, t.y) }
+    }
+}
+
+/// Throws the drop straight up from a pad at (x, y).
+priv fn launch(mut g: hemo.Game, speed: f32, x: f32, y: f32) {
+    g.drop.vy = 0.0 - speed
+    g.drop.grounded = false
+    g.drop.cuttable = false
+    g.drop.coyote = 0.0
+    note(mut g, .Sprung)
+    burst(mut g, .Blood, x, y - 20.0, 12, 170.0)
+}
+
+/// The moving blood or air around the drop, while there is any.
+priv fn stream(g: hemo.Game) -> u8 {
+    if !g.map.pulse { return '.' }
+    g.map.zone(tile_of(g.drop.x), tile_of(g.drop.y))
+}
+
+priv fn steer(mut g: hemo.Game, held: u32, pressed: u32) {
+    let d = g.drop
+    let stream = stream(g)
+    let want: f32 = if (held & LEFT) != 0 && (held & RIGHT) == 0 { -1.0 } else if (held & RIGHT) != 0 && (held & LEFT) == 0 { 1.0 } else { 0.0 }
+    if d.dizzy > 0.0 { want = 0.0 - want }
+    squeeze(g.map, mut d, (held & DOWN) != 0)
+    let drift: f32 = match stream { 'w' => WIND, '>' => RUSH, _ => 0.0 }
+    d.thrown = std.f32.max(d.thrown - STEP, 0.0)
+    if d.thrown == 0.0 {
+        let run = if d.flat && d.grounded { FLAT_RUN } else { RUN }
+        let goal = want * run + drift
+        if want != 0.0 {
+            d.left = want < 0.0
+            let push = if d.grounded { GROUND_PUSH } else { AIR_PUSH }
+            let turning = want * d.vx < 0.0
+            d.vx = toward(d.vx, goal, push * STEP * if turning { 1.7 } else { 1.0 })
+        } else {
+            d.vx = toward(d.vx, goal, STEP * if d.grounded { FRICTION } else if drift != 0.0 { AIR_PUSH } else { FRICTION * 0.35 })
+        }
+    }
+    d.coyote = if d.grounded { COYOTE } else { std.f32.max(d.coyote - STEP, 0.0) }
+    d.early = if (pressed & JUMP) != 0 { EARLY } else { std.f32.max(d.early - STEP, 0.0) }
+    if d.early > 0.0 && d.coyote > 0.0 && !d.riding {
+        d.vy = 0.0 - if d.big { JUMP_LARGE } else { JUMP_SMALL }
+        d.early = 0.0
+        d.coyote = 0.0
+        d.grounded = false
+        d.cuttable = true
+        note(mut g, .Jumped)
+        burst(mut g, .Blood, d.x, d.y + d.tall() - 2.0, 5, 90.0)
+    }
+    if d.cuttable && d.vy < 0.0 && (held & JUMP) == 0 { d.vy = d.vy * CUT; d.cuttable = false }
+    if d.vy >= 0.0 { d.cuttable = false }
+    d.vy = std.f32.min(d.vy + STEP * if d.vy < 0.0 { RISE } else { FALL }, MAX_FALL)
+    if stream == 'i' && d.vy > 0.0 - LIFT_UP { d.vy = std.f32.max(d.vy - LIFT_PUSH * STEP, 0.0 - LIFT_UP) }
+    if stream == 'w' && d.vy > WIND_FALL { d.vy = std.f32.max(d.vy - LIFT_PUSH * STEP, WIND_FALL) }
+    d.safe = std.f32.max(d.safe - STEP, 0.0)
+    d.star = std.f32.max(d.star - STEP, 0.0)
+    d.dizzy = std.f32.max(d.dizzy - STEP, 0.0)
+    d.reload = std.f32.max(d.reload - STEP, 0.0)
+    d.cheer = std.f32.max(d.cheer - STEP, 0.0)
+    if d.armed && (pressed & DOWN) != 0 && d.reload == 0.0 {
+        d.reload = SHOT_WAIT
+        let way: f32 = if d.left { -1.0 } else { 1.0 }
+        g.shots.push(hemo.Shot { x: d.x + way * 14.0, y: d.y - 2.0, vx: way * SHOT_SPEED, life: 1.1 })
+        note(mut g, .Squirted)
+        burst(mut g, .Bubble, d.x + way * 16.0, d.y, 4, 80.0)
+    }
+    g.drop = d
+}
+
+/// Flattens the drop while Down is held, and lets it round out again once there is room.
+priv fn squeeze(m: hemo.level.Map, mut d: hemo.Drop, down: bool) {
+    let gain = d.radius() * (1.0 - FLAT)
+    if down && !d.flat && !d.riding {
+        d.flat = true
+        d.y += gain
+    } else if d.flat && (!down || d.riding) {
+        if box_hits(m, d.x, d.y - gain, half(d), d.radius() - 0.5) { return }
+        d.flat = false
+        d.y -= gain
+    }
+}
+
+/// Moves the drop, stopping at bone and landing on ledges and passing red cells.
+priv fn travel(mut g: hemo.Game) {
+    let d = g.drop
+    let h = d.tall()
+    let w = half(d)
+    // Moves are far shorter than a tile, so one test per axis cannot skip through bone.
+    let x = d.x + d.vx * STEP
+    if box_hits(g.map, x, d.y, w, h - 2.0) {
+        x = if d.vx > 0.0 { tile_of(x + w).to_f32() * TILE - w } else { (tile_of(x - w).to_f32() + 1.0) * TILE + w }
+        if box_hits(g.map, x, d.y, w, h - 2.0) { x = d.x }
+        d.vx = 0.0
+        d.thrown = 0.0
+    }
+    if g.boss.awake() { x = std.f32.max(g.boss.left + w, std.f32.min(x, g.boss.right - w)) }
+    d.x = x
+    let was_bottom = d.y + h
+    let y = d.y + d.vy * STEP
+    let landed = false
+    let left = tile_of(d.x - w)
+    let right = tile_of(d.x + w - 0.01)
+    if d.vy >= 0.0 {
+        let row = tile_of(y + h)
+        let edge = row.to_f32() * TILE
+        for col in left..right + 1 {
+            let solid = g.map.solid(col, row)
+            if solid == TILE || (was_bottom <= edge + 0.5 && (solid > 0.0 || g.map.ledge(col, row))) {
+                landed = true
+                if g.map.tread(col, row) { note(mut g, .Cracked) }
+            }
+        }
+        if landed { y = edge - h }
+        if !landed && carried(g, d.x, was_bottom, y + h) is .Some(i) {
+            let t = g.things[i]
+            landed = true
+            y = t.y - CELL_TOP - h
+            // Riding along must not push the drop into a wall.
+            if !box_hits(g.map, d.x + t.vx * STEP, y, w, h - 2.0) { d.x += t.vx * STEP }
+            g.things[i].since = 0.0
+        }
+    } else if box_hits(g.map, d.x, y, w, h) {
+        let row = tile_of(y - h)
+        let low: f32 = 0.0
+        for col in left..right + 1 { low = std.f32.max(low, g.map.solid(col, row)) }
+        y = row.to_f32() * TILE + low + h
+        d.vy = 0.0
+    }
+    d.y = y
+    if landed {
+        let hit = d.vy
+        if !d.grounded && hit > 160.0 {
+            note(mut g, .Landed)
+            burst(mut g, .Blood, d.x, d.y + h - 2.0, (hit / 90.0).to_u64(), hit * 0.28)
+        }
+        d.vy = if d.riding { 0.0 - if (g.held & JUMP) != 0 { RIDE_LEAP } else { RIDE_HOP } }
+            else if hit > REBOUND_FROM && d.early == 0.0 && !d.flat { 0.0 - hit * REBOUND } else { 0.0 }
+        d.grounded = d.vy == 0.0
+        if !d.grounded { d.coyote = COYOTE }
+    } else {
+        d.grounded = false
+    }
+    d.roll += d.vx * STEP / d.radius()
+    g.drop = d
+}
+
+/// The red cell whose back the drop's underside came down on, going from `was` to `now`.
+priv fn carried(g: hemo.Game, x: f32, was: f32, now: f32) -> Option<u64> {
+    for i in 0..g.things.len() {
+        let t = g.things[i]
+        let top = t.y - CELL_TOP
+        if t.kind == .Cell && std.f32.abs(x - t.x) < 36.0 && was <= top + 1.0 && now >= top { return .Some(i) }
+    }
+    .None
+}
+
+priv fn near(d: hemo.Drop, x: f32, y: f32, half_w: f32, half_h: f32) -> bool {
+    std.f32.abs(d.x - x) < half_w + d.radius() * 0.8 && std.f32.abs(d.y - y) < half_h + d.tall() * 0.8
+}
+
+priv fn use_up(mut g: hemo.Game, i: u64) {
+    g.things[i].used = true
+    g.things[i].since = 0.0
+}
+
+/// The exit opens once every hoop is collected and the boss, if there is one, is beaten.
+priv fn try_exits(mut g: hemo.Game) {
+    if g.hoops < g.hoops_total || !g.boss.settled() { return }
+    for i in 0..g.things.len() {
+        if g.things[i].kind == .Exit { use_up(mut g, i) }
+    }
+    note(mut g, .Opened)
+}
+
+priv fn grow(mut g: hemo.Game) {
+    note(mut g, .Grew)
+    burst(mut g, .Spark, g.drop.x, g.drop.y, 16, 150.0)
+    g.drop.cheer = 1.0
+    if g.drop.big { return }
+    let was = g.drop.tall()
+    g.drop.big = true
+    g.drop.y -= g.drop.tall() - was
+}
+
+priv fn hurt(mut g: hemo.Game, from_x: f32) {
+    if g.drop.safe > 0.0 || g.drop.star > 0.0 { return }
+    if !g.drop.big && !g.drop.riding { die(mut g); return }
+    let was = g.drop.tall()
+    // The neutrophil takes the hit before Hemo does.
+    if g.drop.riding { dismount(mut g) } else { g.drop.big = false }
+    g.drop.y += was - g.drop.tall()
+    g.drop.safe = HURT_TIME
+    g.drop.vx = if g.drop.x < from_x { -190.0 } else { 190.0 }
+    g.drop.vy = -300.0
+    g.drop.thrown = 0.18
+    g.drop.cuttable = false
+    note(mut g, .Hurt)
+    burst(mut g, .Blood, g.drop.x, g.drop.y, 26, 210.0)
+}
+
+priv fn dismount(mut g: hemo.Game) {
+    g.drop.riding = false
+    for t in mut g.things {
+        if t.kind == .Neutrophil && t.used { t.used = false; t.since = 0.0; t.x = t.home_x; t.y = t.home_y }
+    }
+}
+
+priv fn die(mut g: hemo.Game) {
+    burst(mut g, .Blood, g.drop.x, g.drop.y, 44, 270.0)
+    g.lives -= 1
+    g.phase_time = 0.0
+    note(mut g, .Died)
+    if g.lives == 0 {
+        g.phase = .Over
+        note(mut g, .Over)
+    } else { g.phase = .Dead }
+}
+
+/// Back at the checkpoint, with everything that can help or chase the drop where it began.
+priv fn revive(mut g: hemo.Game) {
+    g.drop = hemo.Drop { x: g.start_x, y: g.start_y - SMALL, safe: HURT_TIME }
+    g.ring = hemo.liquid.rest(SMALL)
+    g.shots = []
+    g.map.mend()
+    g.boss.reset()
+    for t in mut g.things {
+        match t.kind {
+            .Bag | .Star | .Bcell | .Neutrophil => { t.used = false; t.x = t.home_x; t.y = t.home_y }
+            .Clot => if !t.used { t.x = t.home_x; t.y = t.home_y; t.left = 0 }
+            _ => ()
+        }
+    }
+    g.phase = .Playing
+    g.phase_time = 0.0
+}
+
+/// Lets the skin react to how this step changed the ball's speed.
+priv fn settle(mut g: hemo.Game, before: hemo.Drop) {
+    let d = g.drop
+    let radius = if d.big { LARGE } else { SMALL }
+    let pull = hemo.liquid.Pull {
+        radius, vx: d.vx, vy: d.vy, dvx: d.vx - before.vx, dvy: d.vy - before.vy, grounded: d.grounded, roll: d.roll, flat: d.flat
+    }
+    let map = g.map
+    hemo.liquid.step(mut g.ring, pull, STEP) { x, y => if d.riding { (x, y) } else { out_of_bone(map, d, x, y) } }
+}
+
+/// The nearest place outside bone for a point of the skin, both measured from the drop's centre.
+priv fn out_of_bone(m: hemo.level.Map, d: hemo.Drop, x: f32, y: f32) -> (f32, f32) {
+    let px = d.x + x
+    let py = d.y + y
+    if !in_bone(m, px, py) { return (x, y) }
+    // The ball itself is never in bone, so the way out is always back towards it.
+    let row = tile_of(py)
+    let edge_x = (tile_of(px) + if x < 0.0 { 1 } else { 0 }).to_f32() * TILE - d.x + if x < 0.0 { 0.01 } else { -0.01 }
+    let edge_y = row.to_f32() * TILE + if y < 0.0 { m.solid(tile_of(px), row) + 0.01 } else { -0.01 } - d.y
+    let x_free = edge_x * x >= 0.0 && !in_bone(m, d.x + edge_x, py)
+    let y_free = edge_y * y >= 0.0 && !in_bone(m, px, d.y + edge_y)
+    if y_free && (!x_free || std.f32.abs(edge_y - y) <= std.f32.abs(edge_x - x)) { return (x, edge_y) }
+    if x_free { return (edge_x, y) }
+    // Deep in a corner: give up both ways when that is clear, and otherwise fall back to the middle.
+    if edge_x * x >= 0.0 && edge_y * y >= 0.0 && !in_bone(m, d.x + edge_x, d.y + edge_y) { return (edge_x, edge_y) }
+    (0.0, 0.0)
+}
+
+priv fn move_bits(mut g: hemo.Game) {
+    let i: u64 = 0
+    while i < g.bits.len() {
+        let b = g.bits[i]
+        b.life -= STEP
+        if b.life <= 0.0 {
+            // Order does not matter, so the last one fills the hole.
+            let last = g.bits.pop() ?? b
+            if i < g.bits.len() { g.bits[i] = last }
+            continue
+        }
+        match b.kind {
+            .Blood => {
+                b.vy += 1100.0 * STEP
+                b.x += b.vx * STEP
+                b.y += b.vy * STEP
+                if in_bone(g.map, b.x, b.y) {
+                    // Blood that reaches the ground leaves a mark for a while.
+                    let top = tile_of(b.y).to_f32() * TILE
+                    if b.vy > 0.0 && !in_bone(g.map, b.x, top - 1.0) { b.kind = .Stain; b.y = top; b.life = 5.0 } else { b.life = 0.01 }
+                }
+            }
+            .Spark | .Bubble => {
+                b.x += b.vx * STEP
+                b.y += b.vy * STEP
+                b.vx = b.vx * 0.97
+                b.vy = b.vy * 0.97
+            }
+            .Stain => ()
+        }
+        g.bits[i] = b
+        i += 1
+    }
+}
+
+priv fn follow(mut g: hemo.Game, share: f32) {
+    let ahead: f32 = if g.drop.left { -46.0 } else { 46.0 } + std.f32.max(std.f32.abs(g.drop.vx) - RUN, 0.0) * if g.drop.vx < 0.0 { -0.5 } else { 0.5 }
+    let max_x = g.map.width.to_f32() * TILE - VIEW_W
+    let max_y = g.map.height.to_f32() * TILE - VIEW_H
+    let goal_x = g.drop.x + ahead - VIEW_W * 0.5
+    let goal_y = g.drop.y - VIEW_H * 0.55
+    // A boss's whole hall stays in view.
+    if g.boss.awake() { goal_x = (g.boss.left + g.boss.right - VIEW_W) * 0.5; goal_y = g.boss.ground + 52.0 - VIEW_H }
+    let x = std.f32.max(0.0, std.f32.min(goal_x, max_x))
+    let y = std.f32.max(0.0, std.f32.min(goal_y, max_y))
+    g.camera_x += (x - g.camera_x) * share
+    g.camera_y += (y - g.camera_y) * share
+}

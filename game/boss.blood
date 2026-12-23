@@ -1,0 +1,175 @@
+/// The two bosses. A boss sleeps until the drop is inside its hall, and then keeps it there.
+namespace hemo
+
+@derive(Copy, Eq, Show)
+pub enum Foe { Nobody, Hookworm, Mosquito }
+
+@derive(Copy, Eq, Show)
+pub enum Mood { Asleep, Waiting, Warning, Striking, Stuck, Leaving, Beaten }
+
+priv const WORM_HITS: u32 = 3
+priv const MOSQUITO_HITS: u32 = 5
+/// The worm's head and the pieces that follow it.
+pub const WORM_PARTS: u64 = 9
+priv const WORM_SPACING: f32 = 0.055
+priv const WORM_HEIGHT: f32 = 165.0
+/// Where the mosquito's needle joins, above the ground: hovering, and stuck in the scab.
+priv const HOVER: f32 = 178.0
+priv const SUNK: f32 = 42.0
+pub const NEEDLE: f32 = 104.0
+
+@derive(Copy)
+pub struct Boss {
+    foe: hemo.Foe = .Nobody
+    mood: hemo.Mood = .Asleep
+    left: f32 = 0.0
+    right: f32 = 0.0
+    ground: f32 = 0.0
+    home_x: f32 = 0.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Where this leap started.
+    from: f32 = 0.0
+    hits: u32 = 0
+    /// Seconds in this mood.
+    since: f32 = 0.0
+    /// Seconds since it was last hit.
+    sore: f32 = 9.0
+}
+
+pub fn Boss.none() -> hemo.Boss { hemo.Boss {} }
+
+pub fn Boss.awake(b: hemo.Boss) -> bool { b.foe != .Nobody && b.mood != .Asleep && b.mood != .Beaten }
+pub fn Boss.settled(b: hemo.Boss) -> bool { b.foe == .Nobody || b.mood == .Beaten }
+
+pub fn Boss.reset(mut b: hemo.Boss) {
+    if b.mood == .Beaten { return }
+    b.mood = .Asleep
+    b.since = 0.0
+    b.sore = 9.0
+    b.x = b.home_x
+    b.y = b.ground - if b.foe == .Mosquito { HOVER + 220.0 } else { 0.0 }
+    b.hits = if b.foe == .Mosquito { MOSQUITO_HITS } else { WORM_HITS }
+}
+
+priv fn Boss.become(mut b: hemo.Boss, mood: hemo.Mood) { b.mood = mood; b.since = 0.0 }
+
+/// How long one leap of the worm takes. It hurries as it gets hurt.
+priv fn leap_time(b: hemo.Boss) -> f32 { 1.05 + 0.2 * b.hits.to_f32() }
+
+/// Where one part of the leaping worm is, counting from the head, and whether it is above ground.
+pub fn Boss.part(b: hemo.Boss, i: u64) -> (f32, f32, bool) {
+    let at = b.since / leap_time(b) - i.to_f32() * WORM_SPACING
+    if b.mood != .Striking || at < 0.0 || at > 1.0 { return (b.x, b.ground, false) }
+    (b.from + (b.x - b.from) * at, b.ground + 14.0 - 4.0 * WORM_HEIGHT * at * (1.0 - at), true)
+}
+
+priv fn move_boss(mut g: hemo.Game) {
+    let b = g.boss
+    if b.foe == .Nobody { return }
+    b.since += STEP
+    b.sore += STEP
+    let d = g.drop
+    if b.mood == .Asleep {
+        if d.x > b.left + 50.0 && d.x < b.right && d.y > b.ground - VIEW_H && d.y < b.ground { b.become(.Waiting); note(mut g, .BossWoke) }
+    } else if b.foe == .Hookworm { move_worm(mut g, mut b) } else { move_mosquito(mut g, mut b) }
+    g.boss = b
+}
+
+/// It tunnels to one side, shakes the ground there, and leaps over to just past the drop.
+priv fn move_worm(mut g: hemo.Game, mut b: hemo.Boss) {
+    match b.mood {
+        .Waiting => if b.since > 0.8 {
+            let middle = (b.left + b.right) * 0.5
+            b.from = if g.drop.x > middle { b.left + 60.0 } else { b.right - 60.0 }
+            b.become(.Warning)
+        }
+        .Warning => {
+            if chance(mut g) < 0.12 { burst(mut g, .Blood, b.from, b.ground - 6.0, 1, 130.0) }
+            if b.since > 0.75 {
+                let past: f32 = if g.drop.x > b.from { 70.0 } else { -70.0 }
+                b.x = std.f32.max(b.left + 40.0, std.f32.min(g.drop.x + past, b.right - 40.0))
+                b.become(.Striking)
+                burst(mut g, .Blood, b.from, b.ground - 6.0, 14, 200.0)
+            }
+        }
+        .Striking => if b.since > leap_time(b) * (1.0 + WORM_PARTS.to_f32() * WORM_SPACING) { b.become(.Waiting) }
+        _ => ()
+    }
+}
+
+/// It follows the drop, shakes, stabs straight down and gets stuck for a moment.
+priv fn move_mosquito(mut g: hemo.Game, mut b: hemo.Boss) {
+    let hurry = (MOSQUITO_HITS - b.hits).to_f32()
+    match b.mood {
+        .Waiting => {
+            let goal = std.f32.max(b.left + 70.0, std.f32.min(g.drop.x, b.right - 70.0))
+            b.x += (goal - b.x) * (2.2 + 0.35 * hurry) * STEP
+            b.y += (b.ground - HOVER + 7.0 * std.f32.sin(g.clock * 5.0) - b.y) * 3.0 * STEP
+            if b.since > 1.9 - 0.2 * hurry { b.become(.Warning) }
+        }
+        .Warning => if b.since > 0.6 - 0.05 * hurry { b.become(.Striking) }
+        .Striking => {
+            b.y += 1050.0 * STEP
+            if b.y >= b.ground - SUNK {
+                b.y = b.ground - SUNK
+                b.become(.Stuck)
+                note(mut g, .Bumped)
+                burst(mut g, .Blood, b.x, b.ground - 4.0, 16, 190.0)
+                let row = tile_of(b.ground + 4.0)
+                let col = tile_of(b.x)
+                for c in col - 1..col + 2 {
+                    if g.map.tread(c, row) { note(mut g, .Cracked) }
+                }
+            }
+        }
+        .Stuck => if b.since > 1.7 - 0.12 * hurry { b.become(.Leaving) }
+        .Leaving => {
+            b.y -= 330.0 * STEP
+            if b.y <= b.ground - HOVER { b.become(.Waiting) }
+        }
+        _ => ()
+    }
+}
+
+priv fn touch_boss(mut g: hemo.Game) {
+    let b = g.boss
+    if !b.awake() { return }
+    let d = g.drop
+    if b.foe == .Mosquito {
+        let across = std.f32.abs(d.x - b.x)
+        if b.mood == .Stuck {
+            if across < 50.0 && d.vy > 0.0 && d.y < b.y - 34.0 && d.y > b.y - 96.0 { hit_boss(mut g) }
+            return
+        }
+        let tip = b.y + NEEDLE
+        if across < 4.0 + d.radius() * 0.8 && d.y - d.tall() < tip && d.y > b.y { hurt(mut g, b.x) }
+        else if across < 38.0 + d.radius() * 0.6 && d.y - d.tall() < b.y - 8.0 && d.y > b.y - 80.0 { hurt(mut g, b.x) }
+        return
+    }
+    for i in 0..WORM_PARTS {
+        let (x, y, shown) = b.part(i)
+        let r: f32 = if i == 0 { 19.0 } else { 13.0 }
+        if !shown || !near(d, x, y, r - 4.0, r - 4.0) { continue }
+        if d.vy > 0.0 && d.y + d.tall() * 0.3 < y { hit_boss(mut g) } else if b.sore > 0.6 { hurt(mut g, x) }
+        return
+    }
+}
+
+priv fn hit_boss(mut g: hemo.Game) {
+    if g.boss.sore < 0.8 { return }
+    rebound(mut g)
+    g.drop.safe = std.f32.max(g.drop.safe, 0.7)
+    g.boss.sore = 0.0
+    g.boss.hits -= 1
+    burst(mut g, .Blood, g.drop.x, g.drop.y + 10.0, 24, 230.0)
+    note(mut g, .BossHit)
+    if g.boss.hits > 0 {
+        if g.boss.foe == .Mosquito { g.boss.become(.Leaving) }
+        return
+    }
+    g.boss.become(.Beaten)
+    g.drop.cheer = 2.0
+    note(mut g, .BossBeaten)
+    try_exits(mut g)
+}

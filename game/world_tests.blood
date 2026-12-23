@@ -1,0 +1,134 @@
+namespace hemo
+
+priv fn run(mut g: hemo.Game, held: u32, steps: u64) -> u32 {
+    let seen: u32 = 0
+    for _ in 0..steps { g.step(held); seen = seen | g.events }
+    seen
+}
+
+/// Puts the drop at the middle of a tile, standing still.
+priv fn place(mut g: hemo.Game, col: u64, row: u64) {
+    g.drop = hemo.Drop { x: (col.to_f32() + 0.5) * TILE, y: (row.to_f32() + 1.0) * TILE - g.drop.radius(), big: g.drop.big }
+}
+
+priv fn did(seen: u32, e: hemo.Event) -> bool { (seen & e.bit()) != 0 }
+
+test "a held jump clears a three tile wall and a tap does not" {
+    let g = Game.new(1)
+    let _ = run(mut g, 0, 30)
+    let floor = g.drop.y
+    let highest = floor
+    for _ in 0..90 { g.step(JUMP); highest = std.f32.min(highest, g.drop.y) }
+    assert floor - highest > 3.0 * TILE
+    assert floor - highest < 4.0 * TILE
+    let _ = run(mut g, 0, 120)
+    highest = floor
+    for i in 0..90 { g.step(if i < 4 { JUMP } else { 0 }); highest = std.f32.min(highest, g.drop.y) }
+    assert floor - highest < 2.0 * TILE
+}
+
+test "bone stops the drop and never swallows it" {
+    let g = Game.new(1)
+    // The first step up, two tiles into the level's second stretch.
+    place(mut g, 10, 10)
+    let _ = run(mut g, RIGHT, 240)
+    assert g.drop.x + g.drop.radius() <= 12.0 * TILE + 4.0
+    assert !in_bone(g.map, g.drop.x, g.drop.y)
+}
+
+test "a germ hurts from the side and is squashed from above" {
+    let g = Game.new(1)
+    place(mut g, 24, 10)
+    assert did(run(mut g, 0, 600), .Died)
+    let h = Game.new(1)
+    place(mut h, 27, 10)
+    h.drop.y -= 70.0
+    let seen = run(mut h, 0, 60)
+    assert did(seen, .Squashed) && !did(seen, .Died)
+}
+
+test "being BIG takes one hit, then the next one costs a life" {
+    let g = Game.new(1)
+    g.drop.big = true
+    place(mut g, 51, 9)
+    let seen = run(mut g, 0, 40)
+    assert did(seen, .Hurt) && !did(seen, .Died)
+    assert !g.drop.big && g.lives == START_LIVES
+    place(mut g, 51, 9)
+    assert did(run(mut g, 0, 40), .Died)
+    assert g.lives == START_LIVES - 1
+}
+
+test "only the small drop fits the tunnel" {
+    let small = Game.new(1)
+    place(mut small, 83, 10)
+    let _ = run(mut small, RIGHT, 100)
+    assert small.drop.x > 86.0 * TILE
+    let big = Game.new(1)
+    big.drop.big = true
+    place(mut big, 83, 10)
+    let _ = run(mut big, RIGHT, 100)
+    assert big.drop.x < 85.0 * TILE
+}
+
+test "the exit stays shut until every hoop is collected" {
+    let g = Game.new(1)
+    place(mut g, 139, 10)
+    let seen = run(mut g, 0, 20)
+    assert did(seen, .Locked) && g.phase == .Playing
+    g.hoops = g.hoops_total - 1
+    place(mut g, 31, 9)
+    assert did(run(mut g, 0, 5), .Opened)
+    place(mut g, 139, 10)
+    assert did(run(mut g, 0, 20), .Won)
+}
+
+test "after a fall the drop comes back at the last checkpoint" {
+    let g = Game.new(1)
+    place(mut g, 74, 10)
+    assert did(run(mut g, 0, 5), .Checkpoint)
+    place(mut g, 102, 10)
+    assert did(run(mut g, 0, 240), .Died)
+    let _ = run(mut g, 0, 200)
+    assert g.phase == .Playing && std.f32.abs(g.drop.x - 74.5 * TILE) < 2.0
+}
+
+test "the skin stays around the drop through hard landings and tight spots" (seed: u64, mut random: std.Tape) {
+    let g = Game.new(1)
+    for _ in 0..60 {
+        let held = random.pick(8).to_u32()
+        let _ = run(mut g, held, 12)
+        for p in g.ring {
+            assert std.f32.is_finite(p.x) && std.f32.is_finite(p.y)
+            assert std.f32.sqrt(p.x * p.x + p.y * p.y) <= g.drop.radius() * 2.6
+        }
+    }
+}
+
+test "squeezing fits the small drop under a low ceiling, but not the BIG one" {
+    let g = Game.new(1)
+    place(mut g, 134, 10)
+    let _ = run(mut g, LEFT, 100)
+    assert g.drop.x > 133.0 * TILE
+    let _ = run(mut g, LEFT | DOWN, 200)
+    assert g.drop.x < 131.0 * TILE
+    let big = Game.new(1)
+    big.drop.big = true
+    place(mut big, 134, 10)
+    let _ = run(mut big, LEFT | DOWN, 200)
+    assert big.drop.x > 133.0 * TILE
+}
+
+test "losing the last life is Game over, and a rescued cell puts that off by one" {
+    let g = Game.new(1)
+    place(mut g, 127, 10)
+    assert did(run(mut g, 0, 5), .Rescued)
+    for _ in 0..START_LIVES {
+        place(mut g, 102, 10)
+        let _ = run(mut g, 0, 440)
+        assert g.phase == .Playing
+    }
+    place(mut g, 102, 10)
+    assert did(run(mut g, 0, 440), .Over)
+    assert g.lives == 0 && g.phase == .Over
+}

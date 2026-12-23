@@ -1,0 +1,125 @@
+/// The drop's skin: a ring of points on springs around the solid ball the rules move about.
+/// The ball keeps the controls exact; the ring gives it the wobble, stretch and tail of a liquid.
+namespace hemo.liquid
+
+pub const POINTS: u64 = 32
+priv const TAU: f32 = 6.2831853
+priv const STIFFNESS: f32 = 420.0
+priv const DAMPING: f32 = 17.0
+priv const TENSION: f32 = 1100.0
+/// How hard a squeezed drop pushes its skin back out, so a landing spreads it instead of shrinking it.
+priv const PRESSURE: f32 = 32000.0
+/// How much of the ball's change in speed the skin lags behind by.
+priv const LAG: f32 = 0.5
+priv const TAIL_SPEED: f32 = 520.0
+/// A squeezed drop keeps its volume by spreading as much as it sinks.
+priv const FLAT_WIDE: f32 = 1.85
+priv const FLAT_TALL: f32 = 0.43
+
+/// One point of the skin, relative to the ball's centre.
+@derive(Copy)
+pub struct Point { x: f32, y: f32, vx: f32, vy: f32 }
+
+/// What the ball is doing, which decides the shape the skin settles into.
+@derive(Copy)
+pub struct Pull {
+    radius: f32
+    vx: f32
+    vy: f32
+    /// Change in speed since the last step.
+    dvx: f32
+    dvy: f32
+    grounded: bool
+    /// Distance rolled, in radians.
+    roll: f32
+    /// Squeezed down to slip under something.
+    flat: bool
+}
+
+pub fn rest(radius: f32) -> Vec<hemo.liquid.Point> {
+    let ring: Vec<hemo.liquid.Point> = Vec.with_capacity(POINTS)
+    for i in 0..POINTS {
+        let a = angle(i)
+        ring.push(hemo.liquid.Point { x: radius * std.f32.cos(a), y: radius * std.f32.sin(a), vx: 0.0, vy: 0.0 })
+    }
+    ring
+}
+
+priv fn angle(i: u64) -> f32 { TAU * i.to_f32() / POINTS.to_f32() }
+
+/// Where point `i` wants to be: a ball that sags on the ground, and trails a tail at speed.
+priv fn target(i: u64, p: hemo.liquid.Pull) -> (f32, f32) {
+    let a = angle(i)
+    let cx = std.f32.cos(a)
+    let cy = std.f32.sin(a)
+    let speed = std.f32.sqrt(p.vx * p.vx + p.vy * p.vy)
+    let pace = std.f32.min(speed / TAIL_SPEED, 1.0)
+    if p.flat {
+        let ripple = 1.0 + 0.05 * pace * std.f32.sin(4.0 * a - 2.0 * p.roll)
+        return (cx * p.radius * FLAT_WIDE * ripple, cy * p.radius * FLAT_TALL * ripple)
+    }
+    if p.grounded {
+        let ripple = 1.0 + 0.05 * pace * std.f32.sin(3.0 * a - 2.0 * p.roll)
+        let x = cx * p.radius * 1.08 * ripple
+        let y = cy * p.radius * 0.94 * ripple + p.radius * 0.06
+        if speed < 40.0 { return (x, y) }
+        // Running drags the top of the drop backwards into a tip.
+        let back = if p.vx > 0.0 { -1.0 } else { 1.0 }
+        let toward = std.f32.max(cx * back * 0.75 - cy * 0.66, 0.0)
+        let tip = toward * toward * toward * toward * toward * toward * pace * p.radius
+        return (x + back * tip * 1.25, y - tip * 0.55)
+    }
+    if speed < 1.0 { return (cx * p.radius, cy * p.radius) }
+    let dx = p.vx / speed
+    let dy = p.vy / speed
+    let along = cx * dx + cy * dy
+    let across = cy * dx - cx * dy
+    let behind = std.f32.max(0.0 - along, 0.0)
+    let tail = behind * behind * behind * behind * behind * behind * pace * 1.35
+    let length = along * (1.0 + 0.1 * pace) - tail
+    let width = across * (1.0 - 0.14 * pace)
+    ((dx * length - dy * width) * p.radius, (dy * length + dx * width) * p.radius)
+}
+
+priv fn area(ring: Vec<hemo.liquid.Point>) -> f32 {
+    let twice: f32 = 0.0
+    let last = ring[ring.len() - 1]
+    for q in ring {
+        twice += last.x * q.y - q.x * last.y
+        last = q
+    }
+    twice * 0.5
+}
+
+/// Moves the skin one step. `pushed_out` takes a point, given from the ball's centre, to the nearest place outside bone.
+pub fn step(mut ring: Vec<hemo.liquid.Point>, p: hemo.liquid.Pull, dt: f32, pushed_out: |f32, f32| -> (f32, f32)) {
+    let n = ring.len()
+    let squeezed = std.f32.max(1.0 - area(ring) / (TAU * 0.5 * p.radius * p.radius), 0.0) * PRESSURE
+    let first = ring[0]
+    let previous = ring[n - 1]
+    for i in 0..n {
+        let point = ring[i]
+        let next = if i + 1 == n { first } else { ring[i + 1] }
+        let (tx, ty) = target(i, p)
+        let mx = (previous.x + next.x) * 0.5 - point.x
+        let my = (previous.y + next.y) * 0.5 - point.y
+        let nx = next.y - previous.y
+        let ny = previous.x - next.x
+        let push = squeezed / std.f32.max(std.f32.sqrt(nx * nx + ny * ny), 0.5)
+        previous = point
+        let vx = point.vx - p.dvx * LAG + ((tx - point.x) * STIFFNESS + mx * TENSION + nx * push - point.vx * DAMPING) * dt
+        let vy = point.vy - p.dvy * LAG + ((ty - point.y) * STIFFNESS + my * TENSION + ny * push - point.vy * DAMPING) * dt
+        let x = point.x + vx * dt
+        let y = point.y + vy * dt
+        // Never let a hard landing turn the drop inside out or fling its skin away.
+        let far = std.f32.sqrt(x * x + y * y)
+        let limit = p.radius * 2.5
+        if far > limit { x = x * limit / far; y = y * limit / far; vx = 0.0; vy = 0.0 }
+        let lowest = if p.flat { p.radius * FLAT_TALL } else { p.radius }
+        if p.grounded && y > lowest { y = lowest; vy = 0.0 }
+        let (free_x, free_y) = pushed_out(x, y)
+        if free_x != x { x = free_x; vx = 0.0 }
+        if free_y != y { y = free_y; vy = 0.0 }
+        ring[i] = hemo.liquid.Point { x, y, vx, vy }
+    }
+}

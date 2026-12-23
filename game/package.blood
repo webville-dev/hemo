@@ -1,0 +1,8 @@
+/// Hemo: a platformer about a drop of blood. The rules and physics; the page in `web/` draws them.
+Package {
+    name: "hemo"
+    src: "."
+    entry: "hemo.root"
+    caps: []
+    ffi: Ffi { symbols: ["hemo_*"] }
+}

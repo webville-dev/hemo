@@ -1,0 +1,144 @@
+/// A stage's map: letters for tiles, some of which come and go while playing. One letter is one 32-pixel tile.
+///
+/// Ground
+///   #  solid              -  ledge, solid from above only     T  low ceiling, only a flat drop fits under it
+///   =  valve flap, a ledge that swings open from below        v  weak flap, hangs open while the body squeezes
+///   u  bubble, a ledge that is only there between breaths     _  bridge, there for a while once a platelet is woken
+///   D  heart door, open on the beat                           %  scab, cracks away soon after it is stood on
+/// Moving blood and air, felt only while the body squeezes or breathes in
+///   i  lifts up           w  carries to the right, gently     >  rushes to the right
+/// Things
+///   P  start              o  iron coin       H  oxygen hoop   B  blood bag          K  trapped sickle cell
+///   C  checkpoint         X  exit            S  springy pad   /  bumper             N  needle     n  hanging needle
+///   Y  fibrin web         ^  heart pump      O  air sac       c  red cell to ride on              |  turns walkers round
+///   Q  neutrophil         G  complement      b  B cell        A  oxygen arch        p  platelet
+///   E  bacillus           R  strep chain     U  staph         V  virus              M  malaria    L  leech
+///   Z  rolling clot       j  where it jams   h  hookworm      q  mosquito           [ ]  the ends of a boss's hall
+///   m  plant              W  foot of the waterfall             g  stem cell          y  nursery    I  sign
+namespace hemo.level
+
+pub const TILE: f32 = 32.0
+/// How far a low ceiling hangs down into its tile.
+pub const LOW: f32 = 18.0
+/// How long a scab holds after it is stood on, and when it has grown back.
+pub const SCAB_HOLDS: f32 = 0.6
+pub const SCAB_HEALS: f32 = 3.4
+/// How long a bridge stays, and how fast it grows tile by tile.
+pub const BRIDGE_STAYS: f32 = 6.5
+priv const BRIDGE_GROWS: f32 = 0.07
+priv const BRIDGE_REACH: i64 = 16
+
+pub struct Map {
+    width: i64
+    height: i64
+    letters: Vec<u8>
+    /// The moving blood or air in each tile, so that things can float in it.
+    zones: Vec<u8>
+    /// Seconds: how worn a scab is, how long a bridge has left, or 1 for an open door.
+    wear: Vec<f32>
+    /// Which tiles use `wear`.
+    changing: Vec<u64>
+    /// Whether the body is squeezing, or breathing in.
+    pulse: bool = false
+}
+
+pub fn read(rows: [str]) -> hemo.level.Map {
+    let width = rows[0].len()
+    let letters: Vec<u8> = Vec.with_capacity(width * rows.len())
+    let zones: Vec<u8> = Vec.with_capacity(width * rows.len())
+    let wear: Vec<f32> = Vec.with_capacity(width * rows.len())
+    let changing: Vec<u64> = []
+    for row in 0..rows.len() {
+        for col in 0..width {
+            let letter = rows[row].byte(col)
+            // A thing drifts in whatever surrounds it, which is what its left neighbour is in.
+            let zone = if is_zone(letter) { letter } else if col > 0 && is_thing(letter) { zones[zones.len() - 1] } else { '.' }
+            if letter == 'D' || letter == '%' || letter == '_' { changing.push(letters.len()) }
+            letters.push(letter)
+            zones.push(zone)
+            wear.push(0.0)
+        }
+    }
+    hemo.level.Map { width: width.to_i64(), height: rows.len().to_i64(), letters: move letters, zones: move zones, wear: move wear, changing: move changing }
+}
+
+priv fn is_zone(letter: u8) -> bool { letter == 'i' || letter == 'w' || letter == '>' }
+priv fn is_thing(letter: u8) -> bool {
+    match letter { '.' | '#' | '-' | 'T' | '=' | 'v' | 'u' | '_' | 'D' | '%' => false, _ => true }
+}
+
+priv fn at(m: hemo.level.Map, col: i64, row: i64) -> u64 { (row * m.width + col).to_u64() }
+
+/// The letter at a tile. Outside the map the sides are solid and the sky and pits are empty.
+pub fn Map.letter(m: hemo.level.Map, col: i64, row: i64) -> u8 {
+    if col < 0 || col >= m.width { return '#' }
+    if row < 0 || row >= m.height { return '.' }
+    m.letters[at(m, col, row)]
+}
+
+/// The moving blood or air at a tile, or '.'.
+pub fn Map.zone(m: hemo.level.Map, col: i64, row: i64) -> u8 {
+    if col < 0 || col >= m.width || row < 0 || row >= m.height { return '.' }
+    m.zones[at(m, col, row)]
+}
+
+/// How far down from the top of a tile it is solid all through: 0 for open, 32 for a whole tile.
+pub fn Map.solid(m: hemo.level.Map, col: i64, row: i64) -> f32 {
+    match m.letter(col, row) {
+        '#' => TILE
+        'T' => LOW
+        'D' => if m.wear[at(m, col, row)] > 0.0 { 0.0 } else { TILE }
+        '%' => if m.wear[at(m, col, row)] > SCAB_HOLDS { 0.0 } else { TILE }
+        _ => 0.0
+    }
+}
+
+/// Whether a tile can be stood on but jumped up through.
+pub fn Map.ledge(m: hemo.level.Map, col: i64, row: i64) -> bool {
+    match m.letter(col, row) {
+        '-' | '=' => true
+        'v' | 'u' => !m.pulse
+        '_' => { let left = m.wear[at(m, col, row)]; left > 0.0 && left <= BRIDGE_STAYS }
+        _ => false
+    }
+}
+
+pub fn Map.floor(m: hemo.level.Map, col: i64, row: i64) -> bool { m.solid(col, row) > 0.0 || m.ledge(col, row) }
+
+/// Scabs start to crack when stood on. Says whether this one just did.
+pub fn Map.tread(mut m: hemo.level.Map, col: i64, row: i64) -> bool {
+    if m.letter(col, row) != '%' { return false }
+    let i = at(m, col, row)
+    if m.wear[i] > 0.0 { return false }
+    m.wear[i] = 0.001
+    true
+}
+
+/// A woken platelet calls the others to build every bridge near it, starting from its side.
+pub fn Map.link(mut m: hemo.level.Map, col: i64, row: i64) {
+    for i in m.changing {
+        if m.letters[i] != '_' { continue }
+        let away = (i.to_i64() % m.width) - col
+        if away < 0 { away = 0 - away }
+        let up = i.to_i64() / m.width - row
+        if away <= BRIDGE_REACH && up < 6 && up > -6 { m.wear[i] = BRIDGE_STAYS + away.to_f32() * BRIDGE_GROWS }
+    }
+}
+
+/// Moves every changing tile on by `dt`. Nothing turns solid where `taken` says something is.
+pub fn Map.age(mut m: hemo.level.Map, dt: f32, taken: |i64, i64| -> bool) {
+    for i in m.changing {
+        let clear = !taken(i.to_i64() % m.width, i.to_i64() / m.width)
+        let was = m.wear[i]
+        m.wear[i] = match m.letters[i] {
+            'D' => if m.pulse || (was > 0.0 && !clear) { 1.0 } else { 0.0 }
+            '_' => if was > dt { was - dt } else { 0.0 }
+            _ => if was == 0.0 || (was > SCAB_HEALS && clear) { 0.0 } else { was + dt }
+        }
+    }
+}
+
+/// Puts scabs, bridges and doors back as they were.
+pub fn Map.mend(mut m: hemo.level.Map) {
+    for i in m.changing { m.wear[i] = 0.0 }
+}

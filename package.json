@@ -1,0 +1,16 @@
+{
+  "name": "hemo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:game": "scripts/build-game",
+    "dev": "bun run build:game && bun --port=4310 web/index.html",
+    "build": "bun run build:game && bun build web/index.html --outdir=dist --minify",
+    "trailer": "bun trailer/clips.ts && bun trailer/make.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "blood check game && blood lint game && blood test game"
+  },
+  "devDependencies": {
+    "typescript": "latest"
+  }
+}

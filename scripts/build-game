@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Compiles the Blood game to web/src/hemo.wasm.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+blood build hemo.root --target wasm32-unknown-unknown --cdylib -o web/src/hemo.wasm

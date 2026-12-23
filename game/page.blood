@@ -1,0 +1,153 @@
+/// What the web page calls. `web/src/game.ts` reads the same layout, so change both together.
+namespace hemo
+
+/// Numbers at the start of a snapshot, before the skin, things, bits, shots, changing tiles and boss parts.
+pub const HEAD: u64 = 48
+pub const THING_SIZE: u64 = 7
+pub const BIT_SIZE: u64 = 5
+pub const SHOT_SIZE: u64 = 3
+pub const TILE_SIZE: u64 = 2
+pub const PART_SIZE: u64 = 3
+
+/// Opens stage 1 to 6.
+@export("hemo_open")
+pub fn open(stage: u32) -> u64 { std.hot.box_new<hemo.Game>(Game.new(stage)) }
+
+@export("hemo_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<hemo.Game>(handle) }
+
+/// Runs one step of `1/120` second and returns the events it caused, one bit each.
+@export("hemo_step")
+pub fn step(handle: u64, held: u32) -> u32 {
+    let .Some(g) = std.hot.try_box_take<hemo.Game>(handle) else { return 0 }
+    g.step(held)
+    let events = g.events
+    std.hot.box_put<hemo.Game>(handle, move g)
+    events
+}
+
+/// Fills `out` with everything the page draws and returns how many numbers that took.
+@export("hemo_read")
+pub fn read(handle: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<hemo.Game>(handle) else { return 0 }
+    let used = snapshot(g, mut out)
+    std.hot.box_put<hemo.Game>(handle, move g)
+    used.to_u32()
+}
+
+/// Copies the map as letters, row by row, then what moves through each tile, and returns the map's width.
+@export("hemo_map")
+pub fn map(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<hemo.Game>(handle) else { return 0 }
+    let width = g.map.width.to_u32()
+    let tiles = g.map.letters.len()
+    if out.len() >= tiles * 2 {
+        for i in 0..tiles { out[i] = g.map.letters[i]; out[tiles + i] = g.map.zones[i] }
+    }
+    std.hot.box_put<hemo.Game>(handle, move g)
+    width
+}
+
+/// Keeps every export in the build.
+@export("hemo_root")
+pub fn root(run: u32) -> u32 {
+    if run == 0xb100d {
+        let handle = open(1)
+        let _ = step(handle, 0)
+        let numbers: [f32; 1] = [0.0]
+        let _ = read(handle, mut numbers)
+        let letters: [u8; 1] = [0u8]
+        let _ = map(handle, mut letters)
+        let _ = close(handle)
+    }
+    run
+}
+
+priv fn flag(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+
+/// 0 calm, 1 blink, 2 happy, 3 excited, 4 scared, 5 hurt: the frames of `face.png`.
+priv fn face(g: hemo.Game) -> f32 {
+    let d = g.drop
+    if g.phase == .Dead || g.phase == .Over || d.safe > HURT_TIME - 0.5 { return 5.0 }
+    if d.dizzy > 0.0 { return 4.0 }
+    if d.cheer > 0.0 || d.star > 0.0 { return 2.0 }
+    if !d.grounded && d.vy < -60.0 { return 3.0 }
+    if !d.grounded && d.vy > 420.0 { return 4.0 }
+    let beat = g.clock - std.f32.floor(g.clock / 3.1) * 3.1
+    if beat < 0.12 { 1.0 } else { 0.0 }
+}
+
+priv fn snapshot(g: hemo.Game, mut out: [f32]) -> u64 {
+    let parts: u64 = if g.boss.foe == .Hookworm { WORM_PARTS } else { 0 }
+    let need = HEAD + g.ring.len() * 2 + g.things.len() * THING_SIZE + g.bits.len() * BIT_SIZE
+        + g.shots.len() * SHOT_SIZE + g.map.changing.len() * TILE_SIZE + parts * PART_SIZE
+    if out.len() < need { return 0 }
+    let d = g.drop
+    let b = g.boss
+    let phase: f32 = match g.phase { .Playing => 0.0, .Dead => 1.0, .Won => 2.0, .Over => 3.0 }
+    let foe: f32 = match b.foe { .Nobody => 0.0, .Hookworm => 1.0, .Mosquito => 2.0 }
+    let mood: f32 = match b.mood { .Asleep => 0.0, .Waiting => 1.0, .Warning => 2.0, .Striking => 3.0, .Stuck => 4.0, .Leaving => 5.0, .Beaten => 6.0 }
+    let head: [f32; 48] = [
+        g.camera_x, g.camera_y, d.x, d.y, d.radius(), flag(d.left), face(g), flag(d.big),
+        phase, g.phase_time, g.lives.to_f32(), g.iron.to_f32(), g.hoops.to_f32(), g.hoops_total.to_f32(), g.rescued.to_f32(), g.clock,
+        d.safe, flag(d.grounded), d.vx, d.vy, g.ring.len().to_f32(), g.things.len().to_f32(), g.bits.len().to_f32(), d.cheer,
+        flag(d.flat), flag(d.riding), flag(d.armed), d.star, d.dizzy, flag(g.bright), flag(g.map.pulse), g.pulse_left,
+        g.iron_total.to_f32(), g.rescued_total.to_f32(), g.shots.len().to_f32(), g.map.changing.len().to_f32(), parts.to_f32(), foe, mood, b.x,
+        b.y, b.ground, b.hits.to_f32(), b.since, b.sore, b.from, d.tall(), g.stage.to_f32(),
+    ]
+    for i in 0..HEAD { out[i] = head[i] }
+    let at = HEAD
+    for p in g.ring {
+        out[at] = p.x
+        out[at + 1] = p.y
+        at += 2
+    }
+    for t in g.things {
+        out[at] = kind_number(t.kind)
+        out[at + 1] = t.x
+        out[at + 2] = t.y
+        out[at + 3] = flag(t.used)
+        out[at + 4] = t.since
+        out[at + 5] = t.vx
+        // Balls left in a chain, how far a leech is out, or how fast something hops.
+        out[at + 6] = match t.kind { .Strep | .Clot => t.left.to_f32(), .Leech => leech_out(g.clock, t.home_x), _ => t.vy }
+        at += THING_SIZE
+    }
+    for b in g.bits {
+        out[at] = match b.kind { .Blood => 0.0, .Stain => 1.0, .Spark => 2.0, .Bubble => 3.0 }
+        out[at + 1] = b.x
+        out[at + 2] = b.y
+        out[at + 3] = b.size
+        out[at + 4] = b.life
+        at += BIT_SIZE
+    }
+    for s in g.shots {
+        out[at] = s.x
+        out[at + 1] = s.y
+        out[at + 2] = s.vx
+        at += SHOT_SIZE
+    }
+    for i in g.map.changing {
+        out[at] = i.to_f32()
+        out[at + 1] = g.map.wear[i]
+        at += TILE_SIZE
+    }
+    for i in 0..parts {
+        let (x, y, shown) = b.part(i)
+        out[at] = x
+        out[at + 1] = y
+        out[at + 2] = flag(shown)
+        at += PART_SIZE
+    }
+    need
+}
+
+priv fn kind_number(k: hemo.Kind) -> f32 {
+    match k {
+        .Coin => 0.0, .Hoop => 1.0, .Bag => 2.0, .Spring => 3.0, .Bumper => 4.0, .Needle => 5.0, .Checkpoint => 6.0,
+        .Exit => 7.0, .Germ => 8.0, .Sickle => 9.0, .Moss => 10.0, .Waterfall => 11.0, .Hanging => 12.0, .Web => 13.0,
+        .Pump => 14.0, .Sac => 15.0, .Cell => 16.0, .Neutrophil => 17.0, .Star => 18.0, .Bcell => 19.0, .Oxygen => 20.0,
+        .Platelet => 21.0, .Strep => 22.0, .Staph => 23.0, .Coccus => 24.0, .Virus => 25.0, .Malaria => 26.0, .Leech => 27.0,
+        .Clot => 28.0, .StemCell => 29.0, .Nursery => 30.0, .Sign => 31.0,
+    }
+}

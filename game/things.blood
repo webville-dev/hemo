@@ -1,0 +1,371 @@
+/// What happens when the drop touches something, and how the living things on the map move.
+namespace hemo
+
+priv const GERM_SPEED: f32 = 46.0
+priv const CELL_SPEED: f32 = 62.0
+/// How high a red cell's flat back is above its foot.
+priv const CELL_TOP: f32 = 28.0
+priv const STREP_BALLS: u32 = 3
+priv const STREP_RUSH: f32 = 26.0
+priv const BALL: f32 = 20.0
+priv const HOP_WAIT: f32 = 1.0
+priv const HOP_UP: f32 = 440.0
+priv const HOP_ACROSS: f32 = 95.0
+/// A clot rolls at this speed, and faster the further ahead the drop gets.
+priv const CLOT_SPEED: f32 = 168.0
+priv const CLOT_WAKES: f32 = 230.0
+priv const CLOT_RADIUS: f32 = 46.0
+/// How long a leech stays down in its hole, and then up.
+priv const LEECH_DOWN: f32 = 1.7
+priv const LEECH_UP: f32 = 1.5
+
+priv fn floor_below(m: hemo.level.Map, x: f32, y: f32) -> bool { m.floor(tile_of(x), tile_of(y + 4.0)) }
+
+/// Half the width of something that walks.
+priv fn breadth(t: hemo.Thing) -> f32 {
+    match t.kind { .Strep => t.left.to_f32() * BALL * 0.5, .Staph => 20.0, .Coccus => 12.0, .Cell => 30.0, _ => 18.0 }
+}
+
+/// Everything that moves by itself, apart from the boss.
+priv fn move_things(mut g: hemo.Game) {
+    for i in 0..g.things.len() {
+        let t = g.things[i]
+        match t.kind {
+            .Cell => { drift(g.map, mut t); g.things[i] = t }
+            .Neutrophil => if !t.used { hop_in_place(mut t); g.things[i] = t }
+            .Clot => { roll_clot(mut g, mut t); g.things[i] = t }
+            .Germ | .Strep => if !t.used { walk(g.map, mut t); g.things[i] = t }
+            .Staph | .Coccus => if !t.used { hop(g.map, mut t, g.drop.x); g.things[i] = t }
+            .Virus => if !t.used {
+                t.x = t.home_x + 22.0 * std.f32.sin(g.clock * 1.1 + t.home_x)
+                t.y = t.home_y + 16.0 * std.f32.cos(g.clock * 1.7 + t.home_x)
+                g.things[i] = t
+            }
+            .Malaria => if !t.used {
+                let was = t.x
+                t.x = t.home_x + 84.0 * std.f32.sin(g.clock * 0.9 + t.home_x)
+                t.y = t.home_y + 14.0 * std.f32.sin(g.clock * 3.1)
+                t.vx = t.x - was
+                g.things[i] = t
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Walkers go until bone, an edge or a marker turns them round.
+priv fn walk(m: hemo.level.Map, mut t: hemo.Thing) {
+    let ahead = t.x + t.vx * STEP
+    let nose = ahead + if t.vx < 0.0 { 0.0 - breadth(t) } else { breadth(t) }
+    let stop = in_bone(m, nose, t.y - 10.0) || !floor_below(m, nose, t.y) || m.letter(tile_of(nose), tile_of(t.y - 10.0)) == '|'
+    if stop { t.vx = 0.0 - t.vx } else { t.x = ahead }
+}
+
+/// Red cells float along their row until bone or a marker turns them round.
+priv fn drift(m: hemo.level.Map, mut t: hemo.Thing) {
+    let ahead = t.x + t.vx * STEP
+    let nose = ahead + if t.vx < 0.0 { 0.0 - breadth(t) } else { breadth(t) }
+    if in_bone(m, nose, t.y - 10.0) || m.letter(tile_of(nose), tile_of(t.y - 10.0)) == '|' { t.vx = 0.0 - t.vx } else { t.x = ahead }
+}
+
+priv fn hop_in_place(mut t: hemo.Thing) {
+    t.vy += 900.0 * STEP
+    t.y += t.vy * STEP
+    if t.y >= t.home_y { t.y = t.home_y; t.vy = -170.0 }
+}
+
+/// Staph waits, then hops after the drop, but never into a pit.
+priv fn hop(m: hemo.level.Map, mut t: hemo.Thing, target: f32) {
+    let airborne = t.vy != 0.0
+    if !airborne {
+        if t.since < HOP_WAIT { return }
+        let way: f32 = if target < t.x { -1.0 } else { 1.0 }
+        let reach = way * HOP_ACROSS * 0.55
+        t.vx = if std.f32.abs(target - t.x) > 420.0 || !floor_below(m, t.x + reach, t.y) { 0.0 } else { way * HOP_ACROSS }
+        t.vy = 0.0 - HOP_UP
+    }
+    t.vy += 1600.0 * STEP
+    let x = t.x + t.vx * STEP
+    let side = if t.vx < 0.0 { 0.0 - breadth(t) } else { breadth(t) }
+    if in_bone(m, x + side, t.y - 8.0) { t.vx = 0.0 } else { t.x = x }
+    t.y += t.vy * STEP
+    if t.vy > 0.0 && floor_below(m, t.x, t.y - 4.0) {
+        t.y = tile_of(t.y).to_f32() * TILE
+        t.vy = 0.0
+        t.vx = 0.0
+        t.since = 0.0
+    }
+}
+
+/// The clot waits for the drop to pass, then rolls after it over the top of the ground until it jams.
+priv fn roll_clot(mut g: hemo.Game, mut t: hemo.Thing) {
+    if t.used { return }
+    if t.left == 0 {
+        if g.drop.x < t.home_x + CLOT_WAKES || g.drop.x > t.home_x + CLOT_WAKES * 4.0 { return }
+        t.left = 1
+        note(mut g, .BossWoke)
+    }
+    let gap = g.drop.x - t.x
+    t.vx = CLOT_SPEED + std.f32.max(0.0, std.f32.min((gap - 190.0) * 1.1, 230.0))
+    t.x += t.vx * STEP
+    let col = tile_of(t.x + 20.0)
+    for row in 0..g.map.height {
+        if g.map.letter(col, row) == 'j' {
+            t.used = true
+            t.since = 0.0
+            note(mut g, .Jammed)
+            return
+        }
+        if g.map.solid(col, row) == TILE {
+            t.y += (row.to_f32() * TILE - t.y) * 9.0 * STEP
+            return
+        }
+    }
+}
+
+/// How far a leech is out of its hole, from 0 to 1.
+pub fn leech_out(clock: f32, x: f32) -> f32 {
+    let whole = LEECH_DOWN + LEECH_UP
+    let t = clock + x * 0.01
+    let at = t - std.f32.floor(t / whole) * whole
+    if at < LEECH_DOWN { return 0.0 }
+    let up = at - LEECH_DOWN
+    std.f32.min(1.0, std.f32.min(up, LEECH_UP - up) * 5.0)
+}
+
+/// Antibodies fly straight and pop the first germ they meet.
+priv fn fly_shots(mut g: hemo.Game) {
+    let i: u64 = 0
+    while i < g.shots.len() {
+        let s = g.shots[i]
+        s.life -= STEP
+        s.x += s.vx * STEP
+        if in_bone(g.map, s.x, s.y) { s.life = 0.0 }
+        for k in 0..g.things.len() {
+            let t = g.things[k]
+            if s.life > 0.0 && !t.used && is_germ(t.kind) && std.f32.abs(s.x - t.x) < breadth(t) + 8.0 && std.f32.abs(s.y - middle(t)) < 24.0 {
+                pop(mut g, k)
+                s.life = 0.0
+            }
+        }
+        if s.life > 0.0 { g.shots[i] = s; i += 1; continue }
+        let last = g.shots.pop() ?? s
+        if i < g.shots.len() { g.shots[i] = last }
+    }
+}
+
+priv fn is_germ(k: hemo.Kind) -> bool {
+    match k { .Germ | .Strep | .Staph | .Coccus | .Virus | .Malaria => true, _ => false }
+}
+
+/// The height of a germ's middle.
+priv fn middle(t: hemo.Thing) -> f32 {
+    match t.kind { .Staph => t.y - 24.0, .Strep => t.y - 11.0, .Coccus => t.y - 13.0, .Virus | .Malaria => t.y - 16.0, _ => t.y - 14.0 }
+}
+
+/// Bursts a germ whole.
+priv fn pop(mut g: hemo.Game, i: u64) {
+    use_up(mut g, i)
+    g.things[i].left = 0
+    note(mut g, .Squashed)
+    burst(mut g, .Bubble, g.things[i].x, middle(g.things[i]), 14, 150.0)
+}
+
+/// Bounces the drop off whatever it landed on.
+priv fn rebound(mut g: hemo.Game) {
+    g.drop.vy = 0.0 - if (g.held & JUMP) != 0 { STOMP_UP_HELD } else { STOMP_UP }
+    g.drop.cheer = 0.5
+    note(mut g, .Squashed)
+}
+
+priv fn meet_germ(mut g: hemo.Game, i: u64) {
+    let t = g.things[i]
+    let half_h: f32 = match t.kind { .Staph => 22.0, .Strep => 8.0, .Coccus => 10.0, .Virus | .Malaria => 12.0, _ => 11.0 }
+    let y = middle(t)
+    if t.used || !near(g.drop, t.x, y, breadth(t) - 4.0, half_h) { return }
+    if g.drop.star > 0.0 { pop(mut g, i); return }
+    let above = g.drop.vy > 0.0 && g.drop.y + g.drop.tall() * 0.4 < y
+    match t.kind {
+        .Virus => hurt(mut g, t.x)
+        .Malaria => {
+            use_up(mut g, i)
+            if above { rebound(mut g); return }
+            g.drop.dizzy = DIZZY_TIME
+            note(mut g, .Dizzy)
+            burst(mut g, .Bubble, g.drop.x, g.drop.y, 12, 120.0)
+        }
+        _ => {
+            if !above {
+                if t.since > 0.35 || t.kind != .Coccus { hurt(mut g, t.x) }
+                return
+            }
+            rebound(mut g)
+            burst(mut g, .Blood, t.x, y - 10.0, 6, 120.0)
+            if t.kind == .Strep && t.left > 1 {
+                // It loses its last ball and hurries.
+                g.things[i].left = t.left - 1
+                g.things[i].since = 0.0
+                g.things[i].vx = if t.vx < 0.0 { t.vx - STREP_RUSH } else { t.vx + STREP_RUSH }
+                return
+            }
+            use_up(mut g, i)
+            if t.kind == .Staph {
+                for way in [-1.0f32, 1.0f32] {
+                    let half = placed(.Coccus, t.x + way * 14.0, t.y)
+                    half.since = 0.0
+                    half.vx = way * 120.0
+                    half.vy = -260.0
+                    g.things.push(half)
+                }
+            }
+        }
+    }
+}
+
+priv fn touch(mut g: hemo.Game) {
+    for i in 0..g.things.len() {
+        let t = g.things[i]
+        let r = g.drop.radius()
+        let bottom = g.drop.y + g.drop.tall()
+        match t.kind {
+            .Coin => if !t.used && near(g.drop, t.x, t.y - 16.0, 7.0, 7.0) {
+                use_up(mut g, i)
+                g.iron += 1
+                note(mut g, .Coin)
+                burst(mut g, .Spark, t.x, t.y - 16.0, 5, 70.0)
+            }
+            .Hoop => if !t.used && std.f32.abs(g.drop.x - t.x) < 9.0 && std.f32.abs(g.drop.y - (t.y - 16.0)) < 38.0 {
+                use_up(mut g, i)
+                g.hoops += 1
+                g.drop.cheer = 0.8
+                note(mut g, .Hoop)
+                burst(mut g, .Bubble, t.x, t.y - 16.0, 16, 130.0)
+                try_exits(mut g)
+            }
+            .Bag => if !t.used && near(g.drop, t.x, t.y - 17.0, 11.0, 14.0) {
+                use_up(mut g, i)
+                grow(mut g)
+            }
+            .Star => if !t.used && near(g.drop, t.x, t.y - 18.0, 14.0, 14.0) {
+                use_up(mut g, i)
+                g.drop.star = STAR_TIME
+                g.drop.cheer = 1.0
+                note(mut g, .Starred)
+                burst(mut g, .Spark, t.x, t.y - 18.0, 20, 170.0)
+            }
+            .Bcell => if !t.used && near(g.drop, t.x, t.y - 20.0, 14.0, 16.0) {
+                use_up(mut g, i)
+                g.drop.armed = true
+                g.drop.cheer = 1.0
+                note(mut g, .Armed)
+                burst(mut g, .Bubble, t.x, t.y - 20.0, 16, 140.0)
+            }
+            // Jumping over the arch counts too: the whole rest of the way is bright.
+            .Oxygen => if !t.used && std.f32.abs(g.drop.x - t.x) < 14.0 {
+                use_up(mut g, i)
+                g.bright = true
+                g.drop.cheer = 1.6
+                note(mut g, .Oxygen)
+                burst(mut g, .Bubble, g.drop.x, g.drop.y, 40, 220.0)
+            }
+            .Neutrophil => if !t.used && !g.drop.riding && t.since > 0.6 && g.drop.vy > 0.0
+                && std.f32.abs(g.drop.x - t.x) < 30.0 && bottom > t.y - 40.0 && g.drop.y < t.y - 20.0 {
+                use_up(mut g, i)
+                g.drop.flat = false
+                g.drop.riding = true
+                g.drop.y = t.y - LARGE
+                g.drop.vy = 0.0 - RIDE_HOP
+                g.drop.cheer = 1.0
+                note(mut g, .Mounted)
+            }
+            .Platelet => if near(g.drop, t.x, t.y - 14.0, 10.0, 14.0) && (!t.used || t.since > hemo.level.BRIDGE_STAYS - 1.5) {
+                use_up(mut g, i)
+                g.map.link(tile_of(t.x), tile_of(t.y - 1.0))
+                note(mut g, .Linked)
+                burst(mut g, .Spark, t.x, t.y - 20.0, 8, 100.0)
+            }
+            .Spring | .Web => bounce(mut g, i, 30.0, SPRING_UP)
+            .Sac => bounce(mut g, i, if g.map.pulse { 40.0 } else { 20.0 }, if g.map.pulse { PUMP_UP } else { JUMP_SMALL })
+            .Bumper => bump(mut g, i)
+            .Needle => if near(g.drop, t.x, t.y - 20.0, 3.0, 19.0) { hurt(mut g, t.x) }
+            .Hanging => if near(g.drop, t.x, t.y - 11.0, 3.0, 20.0) { hurt(mut g, t.x) }
+            .Leech => {
+                let out = leech_out(g.clock, t.home_x)
+                if out > 0.3 && near(g.drop, t.x, t.y - 28.0 * out, 7.0, 26.0 * out) { hurt(mut g, t.x) }
+            }
+            .Clot => if t.left == 1 && !t.used {
+                let dx = g.drop.x - t.x
+                let dy = g.drop.y - (t.y - CLOT_RADIUS)
+                let reach = CLOT_RADIUS + r * 0.6
+                if dx * dx + dy * dy < reach * reach { die(mut g) }
+            }
+            .Checkpoint => if !t.used && near(g.drop, t.x, t.y - 30.0, 12.0, 32.0) {
+                use_up(mut g, i)
+                g.start_x = t.x
+                g.start_y = t.y
+                if g.stage == HEART { g.quick = true }
+                note(mut g, .Checkpoint)
+                burst(mut g, .Spark, t.x, t.y - 44.0, 10, 90.0)
+            }
+            .Exit => if near(g.drop, t.x, t.y - 40.0, 6.0, 40.0) {
+                if t.used {
+                    g.phase = .Won
+                    g.phase_time = 0.0
+                    g.drop.cheer = 60.0
+                    note(mut g, .Won)
+                } else if t.since > 1.0 {
+                    g.things[i].since = 0.0
+                    note(mut g, .Locked)
+                }
+            }
+            .Germ | .Strep | .Staph | .Coccus | .Virus | .Malaria => meet_germ(mut g, i)
+            .Sickle => if !t.used && near(g.drop, t.x, t.y - 24.0, 18.0, 18.0) {
+                use_up(mut g, i)
+                g.rescued += 1
+                g.lives = std.num.min(g.lives + 1, MAX_LIVES)
+                g.drop.cheer = 1.2
+                note(mut g, .Rescued)
+                burst(mut g, .Bubble, t.x, t.y - 24.0, 22, 150.0)
+            }
+            .Moss | .Waterfall | .Pump | .Cell | .StemCell | .Nursery | .Sign => ()
+        }
+        if g.phase != .Playing { return }
+    }
+}
+
+/// A pad `high` above its foot that throws up anything that falls on it.
+priv fn bounce(mut g: hemo.Game, i: u64, high: f32, speed: f32) {
+    let t = g.things[i]
+    let h = g.drop.tall()
+    if g.drop.vy > 0.0 && std.f32.abs(g.drop.x - t.x) < 30.0 && g.drop.y + h > t.y - high && g.drop.y < t.y {
+        g.drop.y = t.y - high - h
+        g.things[i].since = 0.0
+        launch(mut g, speed, g.drop.x, t.y - high + 20.0)
+    }
+}
+
+/// The striped slope faces up and to the right, and throws the drop that way.
+priv fn bump(mut g: hemo.Game, i: u64) {
+    let t = g.things[i]
+    if t.since < 0.15 { return }
+    let r = g.drop.radius()
+    let dx = g.drop.x - t.x
+    let dy = g.drop.y - (t.y - 16.0)
+    // The slope runs from the tile's top left to its bottom right.
+    let above = (dx - dy) * 0.70710678
+    let along = (dx + dy) * 0.70710678
+    let on_slope = std.f32.abs(along) < 22.0 + r * 0.4 && above < r && above > -14.0
+    let incoming = g.drop.vx - g.drop.vy < 0.0
+    if on_slope && incoming {
+        g.drop.vx = BUMPER_ACROSS
+        g.drop.vy = 0.0 - BUMPER_UP
+        g.drop.left = false
+        g.drop.grounded = false
+        g.drop.cuttable = false
+        g.drop.coyote = 0.0
+        g.drop.thrown = BUMPER_HOLD
+        g.things[i].since = 0.0
+        note(mut g, .Bumped)
+        burst(mut g, .Blood, t.x, t.y - 16.0, 10, 170.0)
+    }
+}
