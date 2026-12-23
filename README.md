@@ -8,7 +8,7 @@ A 2D platformer about a drop of blood on its way to heal a cut, somewhere betwee
 
 ## Trailer
 
-[![Hemo running from a blood clot and a crowd of germs](docs/trailer.webp)](https://github.com/webville-dev/hemo/releases/download/trailer/hemo-launch-trailer.mp4)
+[![Hemo running from a blood clot and a crowd of germs](docs/trailer.webp)](https://github.com/webville-dev/hemo/releases/download/trailer/hemo-launch-trailer-1080p.mp4)
 
 Click the picture to get the video: 67 seconds, with sound, 95 MB.
 
